@@ -10,6 +10,7 @@
 //   tap KEY [MS]
 //   down KEY, up KEY
 //   shot FILE           PPM
+//   save FILE, load FILE
 //   peek ADDR [COUNT]   linked addresses
 //   poke ADDR VALUE
 //   view                current keys
@@ -201,6 +202,18 @@ int main(int argc, char **argv)
             wd_press(m, (wd_key)key, *cmd == 'd');
         } else if (!strcmp(cmd, "shot")) {
             bad = !shot(m, a);
+        } else if (!strcmp(cmd, "save")) {
+            size_t length;
+            uint8_t *kept = wd_save_state(m, &length);
+            FILE *f = kept ? open_file(a, "wb") : NULL;
+            bad = !f || fwrite(kept, 1, length, f) != length;
+            if (f) fclose(f);
+            free(kept);
+        } else if (!strcmp(cmd, "load")) {
+            size_t length = 0;
+            uint8_t *kept = read_file(a, &length);
+            bad = !kept || !wd_load_state(m, kept, length);
+            free(kept);
         } else if (!strcmp(cmd, "peek") || !strcmp(cmd, "poke")) {
             uint32_t at = (uint32_t)strtoul(a, NULL, 0) - 0x01001000u + 0x10200000u;
             int count = *b && *cmd == 'p' && cmd[1] == 'e' ? atoi(b) : 1;

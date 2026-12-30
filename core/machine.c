@@ -6,6 +6,7 @@
 #include "arm.h"
 #include "heap.h"
 #include "image.h"
+#include "inflate.h"
 #include "program.h"
 #include "smaf.h"
 #include "wd.h"
@@ -1068,6 +1069,21 @@ static void build_imports(wd_machine *m)
     wr32(m, m->program.import_slot, IMPORT_ROOT);
 }
 
+// memory before the game starts
+static uint8_t *fresh_ram(wd_machine *m)
+{
+    const wd_program *p = &m->program;
+    uint8_t *ram = calloc(1, RAM_SIZE), *old = m->ram;
+    if (!ram) return NULL;
+    m->ram = m->cpu.ram = ram;
+    memcpy(wd_memory(m, WD_TEXT_BASE, p->text_size), p->text, p->text_size);
+    memcpy(wd_memory(m, WD_DATA_BASE, p->data_size), p->data, p->data_size);
+    build_imports(m);
+    write_fb(m, SCREEN_HANDLE, SCREEN_PIXELS, WD_WIDTH, WD_HEIGHT);
+    m->ram = m->cpu.ram = old;
+    return ram;
+}
+
 wd_machine *wd_open(const uint8_t *dump, size_t len, const wd_config *config, const wd_host *host, char *err,
                     size_t err_len)
 {
@@ -1076,12 +1092,6 @@ wd_machine *wd_open(const uint8_t *dump, size_t len, const wd_config *config, co
     if (host) m->host = *host;
     if (config) m->config = *config;
     if (m->config.sample_rate <= 0) m->config.sample_rate = 44100;
-    m->ram = calloc(1, RAM_SIZE);
-    if (!m->ram || !heap_init(&m->heap, HEAP_BASE, HEAP_SIZE - 16)) {
-        snprintf(err, err_len, "Out of memory.");
-        wd_close(m);
-        return NULL;
-    }
     wd_program *p = &m->program;
     if (!wd_program_load(p, dump, len, err, err_len)) { wd_close(m); return NULL; }
     if ((uint64_t)WD_DATA_BASE + p->data_size + p->bss_size > STACK_TOP - STACK_SIZE) {
@@ -1091,29 +1101,220 @@ wd_machine *wd_open(const uint8_t *dump, size_t len, const wd_config *config, co
     }
     m->cpu.svc = on_svc;
     m->cpu.user = m;
-    arm_reset(&m->cpu, m->ram, RAM_BASE, RAM_SIZE);
-    memcpy(wd_memory(m, WD_TEXT_BASE, p->text_size), p->text, p->text_size);
-    memcpy(wd_memory(m, WD_DATA_BASE, p->data_size), p->data, p->data_size);
-    build_imports(m);
-    write_fb(m, SCREEN_HANDLE, SCREEN_PIXELS, WD_WIDTH, WD_HEIGHT);
+    arm_reset(&m->cpu, NULL, RAM_BASE, RAM_SIZE);
+    m->ram = m->cpu.ram = fresh_ram(m);
+    if (!m->ram || !heap_init(&m->heap, HEAP_BASE, HEAP_SIZE - 16)) {
+        snprintf(err, err_len, "Out of memory.");
+        wd_close(m);
+        return NULL;
+    }
     begin(m, p->entry[WD_ENTRY_START], 0, 0, 0);
     logf_(m, WD_LOG_INFO, "loaded the %s version: %u bytes of code, %u resources", p->carrier, p->text_size,
           p->resource_count);
     return m;
 }
 
-void wd_close(wd_machine *m)
+// then the screen and the rest of sync_state()
+typedef struct { uint32_t magic, program, crc; } state_head;
+#define STATE_MAGIC 0x31534457u // WDS1
+#define PAGE 4096
+
+typedef struct { uint8_t *data; size_t at, size; bool loading, bad; } state_io;
+
+static void sync(state_io *s, void *field, size_t size)
 {
-    if (!m) return;
+    if (s->loading) {
+        s->bad |= size > s->size - s->at;
+        if (s->bad) return;
+        memcpy(field, s->data + s->at, size);
+    } else {
+        if (size > s->size - s->at) {
+            size_t bigger = (s->at + size) * 2;
+            uint8_t *more = realloc(s->data, bigger);
+            s->bad |= !more;
+            if (s->bad) return;
+            s->data = more;
+            s->size = bigger;
+        }
+        memcpy(s->data + s->at, field, size);
+    }
+    s->at += size;
+}
+#define SYNC(field) sync(s, &(field), sizeof(field))
+
+// only pages that changed
+static void sync_ram(wd_machine *m, state_io *s)
+{
+    uint8_t *fresh = fresh_ram(m);
+    uint32_t at = 0;
+    s->bad |= !fresh;
+    if (s->loading) m->ram = m->cpu.ram = fresh;
+    while (!s->bad) {
+        if (!s->loading) while (at < RAM_SIZE && !memcmp(m->ram + at, fresh + at, PAGE)) at += PAGE;
+        SYNC(at);
+        if (at >= RAM_SIZE) break;
+        s->bad |= at % PAGE != 0;
+        if (!s->bad) sync(s, m->ram + at, PAGE);
+        at += PAGE;
+    }
+    if (!s->loading) free(fresh);
+}
+
+static void sync_heap(heap *h, state_io *s)
+{
+    uint32_t left = HEAP_SIZE - 16;
+    int count = h->count;
+    SYNC(count);
+    if (s->loading) {
+        s->bad |= !heap_init(h, HEAP_BASE, left) || count < 1 || (size_t)count > s->size;
+        heap_block *more = s->bad ? NULL : realloc(h->blocks, (size_t)count * sizeof *more);
+        s->bad |= !more;
+        if (s->bad) return;
+        h->blocks = more;
+        h->count = h->capacity = count;
+    }
+    for (int i = 0; i < count; i++) {
+        heap_block *b = &h->blocks[i];
+        uint32_t size = s->loading ? 0 : b->size | b->used; // a multiple of 16
+        SYNC(size);
+        if (!s->loading) continue;
+        *b = (heap_block){HEAP_BASE + h->size - left, size & ~15u, size & 1};
+        s->bad |= !b->size || b->size > left;
+        if (s->bad) return;
+        left -= b->size;
+        if (b->used) h->used += b->size;
+    }
+    s->bad |= s->loading && left;
+    h->peak = h->used > h->peak ? h->used : h->peak;
+}
+
+static void sync_clip(wd_machine *m, clip *c, state_io *s)
+{
+    uint8_t playing = c->playing, repeat = c->repeat;
+    uint64_t position = smaf_position(c->player);
+    if (s->loading) *c = (clip){0};
+    SYNC(c->handle);
+    if (!c->handle) return;
+    SYNC(c->volume);
+    SYNC(c->capacity);
+    SYNC(c->size);
+    if (s->loading) {
+        s->bad |= c->size > s->size - s->at || c->size > c->capacity;
+        c->data = s->bad ? NULL : malloc((size_t)c->size + 1);
+        s->bad |= !c->data;
+    }
+    if (!s->bad) sync(s, c->data, c->size);
+    SYNC(playing);
+    SYNC(repeat);
+    SYNC(position);
+    if (!s->loading || s->bad || !playing) return;
+    c->player = smaf_open(c->data, c->size, m->config.sample_rate);
+    if (!c->player) return;
+    smaf_seek(c->player, position);
+    c->playing = true;
+    c->repeat = repeat;
+}
+
+static void sync_state(wd_machine *m, state_io *s)
+{
+    uint32_t held = 0;
+    for (int i = 0; i < WD_KEY_COUNT; i++) held |= (uint32_t)m->held[i] << i;
+    SYNC(m->screen);
+    SYNC(m->now);
+    SYNC(m->config.clock_ms);
+    SYNC(m->strtok_next);
+    SYNC(held);
+    for (int i = 0; i < MAX_TIMERS; i++) {
+        SYNC(m->timers[i].addr);
+        SYNC(m->timers[i].due);
+    }
+    SYNC(m->reply.function);
+    SYNC(m->reply.a);
+    SYNC(m->reply.b);
+    sync_heap(&m->heap, s);
+    for (int i = 0; i < MAX_CLIPS; i++) sync_clip(m, &m->clips[i], s);
+    sync_ram(m, s);
+    if (s->loading) for (int i = 0; i < WD_KEY_COUNT; i++) m->held[i] = held >> i & 1;
+}
+
+static void free_memory(wd_machine *m)
+{
     for (int i = 0; i < MAX_CLIPS; i++) {
         stop_clip(&m->clips[i]);
         free(m->clips[i].data);
     }
+    heap_free_all(&m->heap);
+    free(m->ram);
+}
+
+uint8_t *wd_save_state(wd_machine *m, size_t *size)
+{
+    // finish the current event, so no registers need keeping
+    uint64_t began = m->cpu.icount;
+    while (m->state == WD_RUNNING && (m->busy || m->key_count)) {
+        if (!m->busy) begin_key(m);
+        run_slice(m);
+        if (m->cpu.icount - began > RUNAWAY) return NULL;
+    }
+    if (m->state != WD_RUNNING) return NULL;
+    state_io s = {0};
+    state_head head = {STATE_MAGIC, m->program.crc, 0};
+    sync(&s, &head, sizeof head);
+    sync_state(m, &s);
+    if (s.bad) { free(s.data); return NULL; }
+    head.crc = wd_crc32(0, s.data + sizeof head, s.at - sizeof head);
+    memcpy(s.data, &head, sizeof head);
+    *size = s.at;
+    return s.data;
+}
+
+const uint8_t *wd_state_picture(const wd_machine *m, const uint8_t *data, size_t size)
+{
+    state_head head;
+    if (size < WD_STATE_START) return NULL;
+    memcpy(&head, data, sizeof head);
+    return head.magic == STATE_MAGIC && head.program == m->program.crc ? data + sizeof head : NULL;
+}
+
+bool wd_load_state(wd_machine *m, const uint8_t *data, size_t size)
+{
+    state_head head;
+    if (!wd_state_picture(m, data, size)) return false;
+    memcpy(&head, data, sizeof head);
+    if (wd_crc32(0, data + sizeof head, size - sizeof head) != head.crc) return false;
+    wd_machine *next = malloc(sizeof *next);
+    if (!next) return false;
+    *next = *m;
+    next->ram = NULL;
+    next->heap = (heap){0};
+    memset(next->clips, 0, sizeof next->clips);
+    state_io s = {.data = (uint8_t *)data, .at = sizeof head, .size = size, .loading = true};
+    sync_state(next, &s);
+    if (!s.bad) {
+        free_memory(m);
+        *m = *next;
+        m->state = WD_RUNNING;
+        m->cpu.fault = false;
+        memset(m->open, 0, sizeof m->open);
+        m->target = m->now;
+        m->key_count = 0;
+        m->busy = false;
+        m->screen_serial++;
+        for (int i = 0; i < WD_KEY_COUNT; i++) wd_press(m, (wd_key)i, false);
+    } else {
+        free_memory(next);
+    }
+    free(next);
+    return !s.bad;
+}
+
+void wd_close(wd_machine *m)
+{
+    if (!m) return;
+    free_memory(m);
     for (int i = 0; i < m->file_count; i++) free(m->files[i].data);
     wd_program_free(&m->program);
-    heap_free_all(&m->heap);
     free(m->mix);
-    free(m->ram);
     free(m);
 }
 

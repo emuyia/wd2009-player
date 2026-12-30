@@ -86,6 +86,45 @@ static void check_health(wd_machine *m)
     check(!s.stray_reads && !s.stray_writes, "no access outside the game's memory");
 }
 
+static uint32_t play_on(wd_machine *m)
+{
+    int16_t pcm[2048];
+    for (int i = 0; i < 6; i++) tap(m, WD_KEY_LEFT + i % 2, 500);
+    tap(m, WD_KEY_STAR, 3000);
+    wd_audio(m, pcm, 1024);
+    return wd_crc32(0, (const uint8_t *)wd_screen(m, NULL), WD_WIDTH * WD_HEIGHT * 2);
+}
+
+static void test_state(wd_machine *m, const uint8_t *zip, size_t size, save_file *save)
+{
+    size_t length = 0;
+    int saves = save->saves;
+    uint8_t *state = wd_save_state(m, &length);
+    check(state != NULL, "a state can be saved");
+    if (!state) return;
+    const uint8_t *picture = wd_state_picture(m, state, WD_STATE_START);
+    check(picture && !memcmp(picture, wd_screen(m, NULL), WD_WIDTH * WD_HEIGHT * 2), "a state has its picture");
+    uint32_t first = play_on(m);
+    check(wd_load_state(m, state, length) && !memcmp(picture, wd_screen(m, NULL), WD_WIDTH * WD_HEIGHT * 2),
+          "a state brings back the screen");
+    check(play_on(m) == first, "a loaded state plays on the same");
+    wd_machine *other = start(zip, size, save);
+    if (other) {
+        run(other, 3000);
+        check(wd_load_state(other, state, length) && play_on(other) == first, "a state loads after a restart");
+        check_health(other);
+    }
+    wd_close(other);
+    uint64_t now = wd_time(m);
+    check(!wd_load_state(m, state, length - 1), "refuses a state cut short");
+    state[length / 2] ^= 1;
+    check(!wd_load_state(m, state, length), "refuses a damaged state");
+    state[4] ^= 1;
+    check(!wd_state_picture(m, state, length), "refuses a state from another version");
+    check(wd_time(m) == now && save->saves == saves, "a refused state changes nothing");
+    free(state);
+}
+
 static void test_dump(const uint8_t *zip, size_t size)
 {
     save_file save = {0};
@@ -112,6 +151,7 @@ static void test_dump(const uint8_t *zip, size_t size)
     check_frame(m, "lobby", 0xa578fbc0, 0xe95a0618);
     check_view(m, WD_VIEW_ROOM, "the lobby is a room");
     check(save.saves > 0, "starting a new game saves");
+    test_state(m, zip, size, &save);
     check_health(m);
     wd_close(m);
 

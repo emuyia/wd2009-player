@@ -39,6 +39,8 @@ typedef struct {
     wd_state state;
     char *pref;
     char message[400];
+    char note[32];          // over the game
+    uint64_t note_end;
     controls controls;
     menu menu;
     wd_view view;
@@ -279,6 +281,12 @@ static void save_settings(app *a)
 
 static bool full_screen(app *a) { return SDL_GetWindowFlags(a->window) & SDL_WINDOW_FULLSCREEN; }
 
+static void toggle_full_screen(app *a)
+{
+    SDL_SetWindowFullscreen(a->window, !full_screen(a));
+    SDL_SyncWindow(a->window);
+}
+
 static void write_menu(app *a)
 {
     char (*text)[32] = a->menu.text;
@@ -292,6 +300,8 @@ static void write_menu(app *a)
         SDL_snprintf(text[MENU_FULLSCREEN], 32, "Full screen: %s", full_screen(a) ? "on" : "off");
         SDL_strlcpy(text[MENU_CONTROLS], "Controls", 32);
     }
+    SDL_strlcpy(text[MENU_SAVE], "Save state", 32);
+    SDL_strlcpy(text[MENU_LOAD], "Load state", 32);
     SDL_strlcpy(text[MENU_OPEN], "Open another file", 32);
     SDL_strlcpy(text[MENU_CLOSE], "Back to the game", 32);
     a->redraw = true;
@@ -331,7 +341,7 @@ static void open_menu(app *a, bool open)
     if (open && (!a->game || a->state != WD_RUNNING)) return;
     release_all(a);
     a->menu.open = open;
-    a->menu.controls = false;
+    a->menu.page = PAGE_MAIN;
     a->menu.chosen = MENU_CLOSE;
     write_menu(a);
 }
@@ -342,16 +352,76 @@ static void show_buttons(app *a, bool on)
     a->buttons = on;
 }
 
+static void slot_name(char name[8], int slot) { SDL_snprintf(name, 8, "state%d", slot + 1); }
+
+static void read_slots(app *a)
+{
+    static const char months[][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    uint8_t *start = SDL_malloc(WD_STATE_START);
+    for (int i = 0; start && i < SLOTS; i++) {
+        menu_slot *s = &a->menu.slot[i];
+        char name[8];
+        slot_name(name, i);
+        char *path = pref_path(a, wd_carrier(a->game), name);
+        SDL_DestroyTexture(s->picture);
+        SDL_zerop(s);
+        SDL_PathInfo info;
+        SDL_DateTime t;
+        SDL_IOStream *f = path ? SDL_IOFromFile(path, "rb") : NULL;
+        if (f && SDL_GetPathInfo(path, &info) && SDL_TimeToDateTime(info.modify_time, &t, true)) {
+            const uint8_t *px = wd_state_picture(a->game, start, SDL_ReadIO(f, start, WD_STATE_START));
+            if (px) s->picture = SDL_CreateTexture(a->renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STATIC, WD_WIDTH, WD_HEIGHT);
+            if (s->picture) SDL_UpdateTexture(s->picture, NULL, px, WD_WIDTH * 2);
+            if (s->picture) SDL_snprintf(s->text, sizeof s->text, "%d %s %d, %02d:%02d", t.day, months[t.month - 1], t.year, t.hour, t.minute);
+            else SDL_strlcpy(s->text, "Another version", sizeof s->text);
+            s->time = info.modify_time;
+        }
+        if (f) SDL_CloseIO(f);
+        SDL_free(path);
+    }
+    SDL_free(start);
+}
+
+static void choose_slot(app *a, int slot)
+{
+    menu *m = &a->menu;
+    bool saving = m->page == PAGE_SAVE, ok;
+    size_t size = 0;
+    char name[8];
+    a->redraw = true;
+    if (saving && *m->slot[slot].text && m->replace != slot) { m->replace = slot; return; }
+    slot_name(name, slot);
+    uint8_t *state = saving ? wd_save_state(a->game, &size) : load_save(a, name, &size);
+    ok = state && (saving ? store_save(a, name, state, size) : wd_load_state(a->game, state, size));
+    free(state);
+    if (ok) {
+        open_menu(a, false);
+        SDL_snprintf(a->note, sizeof a->note, saving ? "Saved in slot %d" : "Loaded slot %d", slot + 1);
+        a->note_end = SDL_GetTicksNS() + 1500000000;
+    } else {
+        m->replace = -1;
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NAME, saving ? "The state could not be saved." : "This state is damaged.", a->window);
+    }
+}
+
 static void choose(app *a, int item, int by)
 {
+    if (a->menu.page == PAGE_SAVE || a->menu.page == PAGE_LOAD) {
+        if (item < SLOTS) { choose_slot(a, item); return; }
+        a->menu.chosen = a->menu.page == PAGE_SAVE ? MENU_SAVE : MENU_LOAD;
+        a->menu.page = PAGE_MAIN;
+        a->redraw = true;
+        return;
+    }
     switch (item) {
+    case MENU_SAVE: case MENU_LOAD:
+        read_slots(a);
+        menu_open_slots(&a->menu, item == MENU_SAVE ? PAGE_SAVE : PAGE_LOAD);
+        break;
     case MENU_SPEED: next_speed(a, by); break;
     case MENU_BUTTONS: show_buttons(a, !a->buttons); break;
-    case MENU_FULLSCREEN:
-        SDL_SetWindowFullscreen(a->window, !full_screen(a));
-        SDL_SyncWindow(a->window);
-        break;
-    case MENU_CONTROLS: a->menu.controls = !a->menu.controls; break;
+    case MENU_FULLSCREEN: toggle_full_screen(a); break;
+    case MENU_CONTROLS: a->menu.page = a->menu.page == PAGE_MAIN ? PAGE_CONTROLS : PAGE_MAIN; break;
     case MENU_OPEN: ask_for_game(a); break;
     case MENU_CLOSE: open_menu(a, false); return;
     default: return;
@@ -361,17 +431,16 @@ static void choose(app *a, int item, int by)
 
 static void menu_key(app *a, int key)
 {
-    if (a->menu.controls) {
-        if (key == WD_KEY_OK || key == WD_KEY_CLEAR) choose(a, MENU_CONTROLS, 1);
-        return;
-    }
+    int back = a->menu.page == PAGE_MAIN ? MENU_CLOSE : a->menu.page == PAGE_CONTROLS ? MENU_CONTROLS : SLOTS;
+    bool setting = a->menu.page == PAGE_MAIN && a->menu.chosen >= MENU_SPEED && a->menu.chosen < MENU_CONTROLS;
+    if (a->menu.page == PAGE_CONTROLS && key != WD_KEY_OK && key != WD_KEY_CLEAR) return;
     switch (key) {
     case WD_KEY_UP: menu_move(&a->menu, -1); break;
     case WD_KEY_DOWN: menu_move(&a->menu, 1); break;
-    case WD_KEY_LEFT: if (a->menu.chosen < MENU_CONTROLS) choose(a, a->menu.chosen, -1); break;
-    case WD_KEY_RIGHT: if (a->menu.chosen < MENU_CONTROLS) choose(a, a->menu.chosen, 1); break;
+    case WD_KEY_LEFT: if (setting) choose(a, a->menu.chosen, -1); break;
+    case WD_KEY_RIGHT: if (setting) choose(a, a->menu.chosen, 1); break;
     case WD_KEY_OK: choose(a, a->menu.chosen, 1); break;
-    case WD_KEY_CLEAR: open_menu(a, false); break;
+    case WD_KEY_CLEAR: choose(a, back, 1); break;
     default: break;
     }
     a->redraw = true;
@@ -379,7 +448,7 @@ static void menu_key(app *a, int key)
 
 static void menu_button(app *a)
 {
-    if (a->menu.controls) menu_key(a, WD_KEY_CLEAR);
+    if (a->menu.open && a->menu.page != PAGE_MAIN) menu_key(a, WD_KEY_CLEAR);
     else open_menu(a, !a->menu.open);
 }
 
@@ -504,7 +573,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
         if (e->key.repeat) break;
         a->by_gamepad = false;
         if (e->key.key == SDLK_F11 || (e->key.key == SDLK_RETURN && e->key.mod & SDL_KMOD_ALT)) {
-            choose(a, MENU_FULLSCREEN, 1);
+            toggle_full_screen(a);
+            write_menu(a);
             break;
         }
         if (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI)) break;
@@ -557,6 +627,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
         break;
     case SDL_EVENT_RENDER_DEVICE_RESET:
         make_textures(a);
+        if (a->menu.open) read_slots(a);
         break;
     default: break;
     }
@@ -647,6 +718,12 @@ static void draw(app *a)
             draw_paragraph(&a->canvas, MOBILE ? "Tap to start again." : "Click to start again.", cx, y + 12 * text, text, to.w * 0.9f, ink);
         }
         if (a->menu.open) menu_draw(&a->menu, &a->canvas, area, dp);
+        else if (SDL_GetTicksNS() < a->note_end) {
+            float wide = (text_width(&a->canvas, a->note) + 20) * text, high = 21 * text;
+            SDL_FRect box = {SDL_floorf(to.x + (to.w - wide) / 2), to.y + 8 * text, wide, high};
+            draw_round(&a->canvas, box, 6 * text, (SDL_Color){38, 44, 50, 235});
+            draw_text(&a->canvas, a->note, to.x + to.w / 2, box.y + 6 * text, text, ink);
+        }
     }
     SDL_RenderPresent(r);
 }

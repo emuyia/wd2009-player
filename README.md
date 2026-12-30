@@ -34,6 +34,8 @@ The settings also have a speed option.
 
 The save is `SKT/DSPDATA`, the same file the phone used.
 
+The settings also have five save states, `state1` to `state5` in the same folder. They only work with the version of the game they were made in.
+
 The coin shop, rankings and save backup needed servers that are gone. They show the game's own connection error.
 
 ## Licence

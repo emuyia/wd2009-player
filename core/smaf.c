@@ -778,3 +778,50 @@ bool smaf_render(smaf_player *p, float *out, int frames, float gain, bool repeat
     }
     return true;
 }
+
+uint64_t smaf_position(const smaf_player *p) { return p ? p->cursor : 0; }
+
+static void skip(smaf_player *p, uint64_t samples)
+{
+    for (int i = 0; i < FM_VOICES; i++) {
+        fm_voice *v = &p->fm[i];
+        bool live = false;
+        for (int k = 0; v->active && k < v->patch.ops; k++) {
+            operator_ *o = &v->op[k];
+            for (uint64_t s = 0; s < samples && o->env.phase != ENV_IDLE; s++) env_next(&o->env, o->patch->sustaining);
+            o->phase += o->step * (double)samples;
+            o->phase -= floor(o->phase);
+            live |= o->env.phase != ENV_IDLE;
+        }
+        v->active = live;
+        v->lfo_phase += v->lfo_step * (double)samples;
+        v->lfo_phase -= floor(v->lfo_phase);
+    }
+    for (int i = 0; i < PCM_VOICES; i++) {
+        pcm_voice *v = &p->pcm[i];
+        if (!v->active) continue;
+        v->position += v->step * (double)samples;
+        v->active = v->position < v->wave->count;
+    }
+}
+
+void smaf_seek(smaf_player *p, uint64_t position)
+{
+    if (position > (uint64_t)p->rate * 600) return;
+    // the filters need the last 0.1 s
+    uint64_t left = (uint64_t)p->rate / 10, from = position > left ? position - left : 0;
+    if (from > p->end) from = p->end;
+    while (p->cursor < from) {
+        while (p->next_event < p->event_count && p->events[p->next_event].at <= p->cursor)
+            play_event(p, &p->events[p->next_event++]);
+        uint64_t until = p->next_event < p->event_count ? p->events[p->next_event].at : from;
+        if (until > from) until = from;
+        skip(p, until - p->cursor);
+        p->cursor = until;
+    }
+    while (p->cursor < position) {
+        float quiet[BLOCK * 2] = {0};
+        left = position - p->cursor;
+        if (!smaf_render(p, quiet, left < BLOCK ? (int)left : BLOCK, 0, false)) break;
+    }
+}

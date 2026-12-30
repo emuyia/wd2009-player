@@ -31,6 +31,7 @@ typedef struct {
     const char *carrier;
     uint8_t *text, *data;
     uint32_t text_size, data_size, bss_size;
+    uint32_t crc;        // of text and data
     uint32_t entry[WD_ENTRY_COUNT];
     uint32_t import_slot;
 

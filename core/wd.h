@@ -85,6 +85,14 @@ typedef struct {
 } wd_stats;
 void wd_get_stats(const wd_machine *m, wd_stats *out);
 
+// malloc'd, or NULL
+uint8_t *wd_save_state(wd_machine *m, size_t *size);
+// false if damaged or from another version
+bool wd_load_state(wd_machine *m, const uint8_t *data, size_t size);
+// RGB565, or NULL; needs the first WD_STATE_START bytes
+#define WD_STATE_START (12 + WD_WIDTH * WD_HEIGHT * 2)
+const uint8_t *wd_state_picture(const wd_machine *m, const uint8_t *data, size_t size);
+
 // NULL if out of range
 uint8_t *wd_memory(wd_machine *m, uint32_t address, uint32_t size);
 

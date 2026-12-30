@@ -149,6 +149,7 @@ int wd_load_skt(wd_program *p, char *err, size_t err_len)
     p->text_size = text;
     p->data_size = data;
     p->bss_size = bss;
+    p->crc = wd_crc32(wd_crc32(0, p->text, text), p->data, data);
     p->import_slot = WD_DATA_BASE;
     for (int i = 0; i < WD_ENTRY_COUNT; i++) p->entry[i] = WD_TEXT_BASE + rd32(head + 0x38 + i * 4);
     return 1;
