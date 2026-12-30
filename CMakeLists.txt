@@ -51,10 +51,20 @@ if(WD_APP)
     set(APP main)
   else()
     set(APP wd2009-player)
-    add_executable(wd2009-player WIN32 MACOSX_BUNDLE ${APP_SOURCES})
+    if(WIN32)
+      enable_language(RC)
+      set(ICONS app/icon/icon.rc)
+    elseif(IOS)
+      file(GLOB ICONS app/icon/AppIcon*.png)
+    elseif(APPLE)
+      set(ICONS ${CMAKE_SOURCE_DIR}/app/icon/icon.icns)
+    endif()
+    add_executable(wd2009-player WIN32 MACOSX_BUNDLE ${APP_SOURCES} ${ICONS})
     if(APPLE)
+      set_source_files_properties(${ICONS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
       set_target_properties(wd2009-player PROPERTIES
         MACOSX_BUNDLE_BUNDLE_NAME "White Day 2009"
+        MACOSX_BUNDLE_ICON_FILE icon
         MACOSX_BUNDLE_GUI_IDENTIFIER io.github.emuyia.wd2009player
         MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})

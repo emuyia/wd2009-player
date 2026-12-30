@@ -28,13 +28,25 @@ bool canvas_open(canvas *c, SDL_Renderer *renderer)
             for (int x = 0; x < ICON_SIZE; x++)
                 SDL_WriteSurfacePixel(icons, i * ICON_SIZE + x, y, 255, 255, 255, icon_rows[i][y][x] == '#' ? 255 : 0);
     c->icons = upload(renderer, icons, SDL_SCALEMODE_NEAREST);
-    return c->disc && c->icons;
+    const int across = FONT_IN_ROW * FONT_WIDTH;
+    SDL_Surface *font = SDL_CreateSurface(across, SDL_arraysize(font_rows), SDL_PIXELFORMAT_RGBA32);
+    for (int y = 0; font && y < (int)SDL_arraysize(font_rows); y++)
+        for (int x = 0; x < across; x++) {
+            bool on = font_rows[y][x] == '#';
+            int g = y / FONT_HEIGHT * FONT_IN_ROW + x / FONT_WIDTH;
+            SDL_WriteSurfacePixel(font, x, y, 255, 255, 255, on ? 255 : 0);
+            if (on) c->advance[g] = SDL_max(c->advance[g], x % FONT_WIDTH + 2);
+        }
+    c->advance[0] = 4;
+    c->font = upload(renderer, font, SDL_SCALEMODE_NEAREST);
+    return c->disc && c->icons && c->font;
 }
 
 void canvas_close(canvas *c)
 {
     SDL_DestroyTexture(c->disc);
     SDL_DestroyTexture(c->icons);
+    SDL_DestroyTexture(c->font);
     SDL_zerop(c);
 }
 
@@ -61,13 +73,33 @@ void draw_icon(canvas *c, icon which, float cx, float cy, float scale, double an
     SDL_RenderTextureRotated(c->renderer, c->icons, &from, &to, angle, NULL, SDL_FLIP_NONE);
 }
 
+static int glyph(char letter)
+{
+    int i = (unsigned char)letter - ' ';
+    return i >= 0 && i < FONT_COUNT ? i : '?' - ' ';
+}
+
+static float line_width(const canvas *c, const char *text, int length)
+{
+    int width = 0;
+    for (int i = 0; i < length; i++) width += c->advance[glyph(text[i])];
+    return (float)SDL_max(0, width - 1);
+}
+
+float text_width(const canvas *c, const char *text) { return line_width(c, text, (int)SDL_strlen(text)); }
+
 static void draw_line(canvas *c, const char *text, int length, float cx, float y, float scale, SDL_Color colour)
 {
-    float x = SDL_floorf(cx - (float)length * 4 * scale);
-    SDL_SetRenderDrawColor(c->renderer, colour.r, colour.g, colour.b, colour.a);
-    SDL_SetRenderScale(c->renderer, scale, scale);
-    SDL_RenderDebugTextFormat(c->renderer, x / scale, SDL_floorf(y) / scale, "%.*s", length, text);
-    SDL_SetRenderScale(c->renderer, 1, 1);
+    SDL_FRect from = {0, 0, FONT_WIDTH, FONT_HEIGHT};
+    SDL_FRect to = {SDL_floorf(cx - line_width(c, text, length) / 2 * scale), SDL_floorf(y), FONT_WIDTH * scale, FONT_HEIGHT * scale};
+    tint(c->font, colour);
+    for (int i = 0; i < length; i++) {
+        int g = glyph(text[i]);
+        from.x = (float)(g % FONT_IN_ROW * FONT_WIDTH);
+        from.y = (float)(g / FONT_IN_ROW * FONT_HEIGHT);
+        SDL_RenderTexture(c->renderer, c->font, &from, &to);
+        to.x += (float)c->advance[g] * scale;
+    }
 }
 
 void draw_text(canvas *c, const char *text, float cx, float y, float scale, SDL_Color colour)
@@ -77,18 +109,17 @@ void draw_text(canvas *c, const char *text, float cx, float y, float scale, SDL_
 
 float draw_paragraph(canvas *c, const char *text, float cx, float y, float scale, float width, SDL_Color colour)
 {
-    int per_line = SDL_max(8, (int)(width / (8 * scale)));
     while (*text) {
-        int length = (int)SDL_strlen(text), end = 0;
-        for (int i = 0; i <= length && i <= per_line; i++)
-            if (text[i] == ' ' || text[i] == '\n' || !text[i]) {
-                end = i;
-                if (text[i] == '\n') break;
-            }
-        if (!end && *text != '\n') end = SDL_min(length, per_line);
+        int end = 0, fits = 0;
+        while (text[fits] && text[fits] != '\n' && line_width(c, text, fits + 1) * scale <= width) {
+            fits++;
+            if (text[fits] == ' ') end = fits;
+        }
+        if (!text[fits] || text[fits] == '\n') end = fits;
+        if (!end && text[fits] != '\n') end = SDL_max(1, fits);
         draw_line(c, text, end, cx, y, scale, colour);
         text += text[end] == ' ' || text[end] == '\n' ? end + 1 : end;
-        y += 12 * scale;
+        y += LINE_HIGH * scale;
     }
     return y;
 }

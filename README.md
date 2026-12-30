@@ -10,7 +10,7 @@ It is made for this one game and will not run others.
 | --- | --- | --- | --- |
 | Move | Arrows | D-pad, left stick | Arrows |
 | Select | Enter, Space | A | OK |
-| Back, game menu | Esc, Backspace | B | CLR |
+| Back, game menu | Backspace | B | CLR |
 | Torch, turn round | T | X | 0 |
 | Previous, next item | Q, E | LB, RB | 1, 3 |
 | Items, zoom on map | I | Y | * |
@@ -18,7 +18,7 @@ It is made for this one game and will not run others.
 | Diary | D | LT | 7 |
 | Phone | P | RT | 9 |
 | Save with a memo pad | F5 | Right stick click | Call |
-| Settings | F1, Tab | Start | |
+| Settings | Esc | Start | |
 
 F2 opens another file and F11 is full screen.
 

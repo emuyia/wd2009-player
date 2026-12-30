@@ -130,7 +130,7 @@ static void draw_pad(const controls *k, canvas *c, uint32_t keys, const int *hel
 
 void controls_draw(const controls *k, canvas *c, wd_view view, uint32_t keys, const int *held)
 {
-    const float small = SDL_max(1.0f, SDL_floorf(k->unit * 0.88f / 40)); // five letters fit
+    const float small = SDL_max(1.0f, SDL_floorf(k->unit * 0.88f / 32));
     const float tiny = SDL_max(1.0f, SDL_floorf(small * 0.75f));
     const SDL_Color soft = {130, 144, 140, 255};
     draw_pad(k, c, keys, held);
@@ -147,13 +147,13 @@ void controls_draw(const controls *k, canvas *c, wd_view view, uint32_t keys, co
         SDL_Color colour = faint(ink, off);
         float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
         if (picture == ICON_NONE) {
-            float scale = SDL_max(1.0f, SDL_floorf(SDL_min(b.h * 0.4f, b.w * 0.6f / (float)SDL_strlen(text)) / 8));
-            draw_text(c, text, cx, cy - 4 * scale, scale, colour);
+            float scale = SDL_max(1.0f, SDL_floorf(SDL_min(b.h * 0.4f / TEXT_HIGH, b.w * 0.6f / text_width(c, text))));
+            draw_text(c, text, cx, cy - TEXT_HIGH / 2.0f * scale, scale, colour);
             continue;
         }
         bool labelled = *text;
         float scale = SDL_max(1.0f, SDL_floorf(k->unit * (labelled ? 0.42f : 0.5f) / ICON_SIZE));
-        float height = ICON_SIZE * scale + (labelled ? 10 * small : 0), top = cy - height / 2;
+        float height = ICON_SIZE * scale + (labelled ? (2 + TEXT_HIGH) * small : 0), top = cy - height / 2;
         draw_icon(c, picture, cx, top + ICON_SIZE * scale / 2, scale, angle, colour);
         if (labelled) draw_text(c, text, cx, top + ICON_SIZE * scale + 2 * small, small, colour);
         draw_text(c, hint_of(i), b.x + b.w - 7 * tiny, b.y + 4 * tiny, tiny, faint(soft, off));

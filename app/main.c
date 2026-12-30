@@ -12,7 +12,6 @@
 #define RATE 44100
 #define AUDIO_MS 60
 #define AUDIO_MOST_MS 160
-#define HINT_NS 3000000000u
 
 #if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
 #define MOBILE 1
@@ -27,22 +26,6 @@
 #else
 #define START_HINT "Drop the game's zip or .daf file here,\nor click to choose it."
 #endif
-
-static const char *const key_help[] = {
-    "Arrows move",
-    "Enter  OK",
-    "Esc    back, game menu",
-    "T      torch, turn round",
-    "Q E    previous, next item",
-    "I      items, zoom on map",
-    "M      map",
-    "D      diary",
-    "P      phone",
-    "F5     save with a memo pad",
-    "The phone's keys work too:",
-    "0 to 9, * (or -), # (or =)",
-    NULL
-};
 
 typedef struct {
     SDL_Window *window;
@@ -63,8 +46,6 @@ typedef struct {
     bool buttons, by_gamepad;
     bool background, redraw;
     int speed;
-    SDL_FRect corner;
-    uint64_t corner_until;
     float volume;
     int audio_ms;
     uint32_t shown;
@@ -159,10 +140,15 @@ static bool start_game(app *a, const uint8_t *dump, size_t size, char *err, size
     a->last = SDL_GetTicksNS();
     a->message[0] = 0;
     a->menu.open = false;
+#ifdef SDL_PLATFORM_LINUX // elsewhere it's part of the app
     size_t icon_size;
     const uint8_t *icon = wd_icon(game, &icon_size);
     SDL_Surface *s = icon ? SDL_LoadBMP_IO(SDL_IOFromConstMem(icon, icon_size), true) : NULL;
-    if (s) { SDL_SetWindowIcon(a->window, s); SDL_DestroySurface(s); }
+    SDL_Surface *big = s ? SDL_ScaleSurface(s, s->w * 12, s->h * 12, SDL_SCALEMODE_NEAREST) : NULL;
+    if (big) SDL_SetWindowIcon(a->window, big);
+    SDL_DestroySurface(big);
+    SDL_DestroySurface(s);
+#endif
     return true;
 }
 
@@ -186,20 +172,36 @@ static bool open_dump(app *a, const char *path, bool keep, bool complain)
     return ok;
 }
 
+typedef struct { char **names; int count; } listing;
+
+static SDL_EnumerationResult SDLCALL add_name(void *user, const char *folder, const char *name)
+{
+    listing *found = user;
+    const char *dot = SDL_strrchr(name, '.');
+    (void)folder;
+    if (!dot || (SDL_strcasecmp(dot, ".zip") && SDL_strcasecmp(dot, ".daf"))) return SDL_ENUM_CONTINUE;
+    char **names = SDL_realloc(found->names, (size_t)(found->count + 1) * sizeof *names);
+    if (!names) return SDL_ENUM_FAILURE;
+    found->names = names;
+    if ((names[found->count] = SDL_strdup(name))) found->count++;
+    return SDL_ENUM_CONTINUE;
+}
+
 // the game after the current one, so repeated tries go through them all
 static bool search_folder(app *a, const char *folder)
 {
-    int count = 0, start = 0;
+    listing games = {0};
+    int start = 0;
     bool found = false;
     size_t size = 0, kept_size = 0;
-    char *copy = pref_path(a, NULL, "game"), **names = folder ? SDL_GlobDirectory(folder, NULL, 0, &count) : NULL;
+    char *copy = pref_path(a, NULL, "game");
     void *kept = copy ? SDL_LoadFile(copy, &kept_size) : NULL;
+    if (folder) SDL_EnumerateDirectory(folder, add_name, &games);
     for (int pass = 0; pass < 2 && !found; pass++) {
-        for (int i = 0; i < count && !found; i++) {
+        for (int i = 0; i < games.count && !found; i++) {
             char *path = NULL;
-            const char *name = names[pass ? (start + i) % count : i], *dot = SDL_strrchr(name, '.');
+            const char *name = games.names[pass ? (start + i) % games.count : i];
             SDL_PathInfo info;
-            if (SDL_strchr(name, '/') || !dot || (SDL_strcasecmp(dot, ".zip") && SDL_strcasecmp(dot, ".daf"))) continue;
             if (SDL_asprintf(&path, "%s/%s", folder, name) < 0) continue;
             if (SDL_GetPathInfo(path, &info) && info.size < 32 << 20) {
                 if (pass) {
@@ -215,7 +217,8 @@ static bool search_folder(app *a, const char *folder)
     }
     SDL_free(kept);
     SDL_free(copy);
-    SDL_free(names);
+    for (int i = 0; i < games.count; i++) SDL_free(games.names[i]);
+    SDL_free(games.names);
     return found;
 }
 
@@ -259,11 +262,8 @@ static void load_settings(app *a)
 {
     char *path = pref_path(a, NULL, "settings.txt");
     char *text = path ? SDL_LoadFile(path, NULL) : NULL;
-    int speed, buttons;
-    if (text && SDL_sscanf(text, "speed %d buttons %d", &speed, &buttons) == 2) {
-        if (a->speed < 0 && speed >= 25 && speed <= 1000) a->speed = speed;
-        a->buttons |= buttons != 0;
-    }
+    int speed;
+    if (text && SDL_sscanf(text, "speed %d", &speed) == 1 && a->speed < 0 && speed >= 25 && speed <= 1000) a->speed = speed;
     if (a->speed < 0) a->speed = 100;
     SDL_free(text);
     SDL_free(path);
@@ -272,15 +272,9 @@ static void load_settings(app *a)
 static void save_settings(app *a)
 {
     char text[64], *path = pref_path(a, NULL, "settings.txt");
-    int length = SDL_snprintf(text, sizeof text, "speed %d\nbuttons %d\n", a->speed, a->buttons);
+    int length = SDL_snprintf(text, sizeof text, "speed %d\n", a->speed);
     if (path) write_file(path, text, (size_t)length);
     SDL_free(path);
-}
-
-static void show_corner(app *a)
-{
-    a->redraw |= !a->corner_until;
-    a->corner_until = SDL_GetTicksNS() + HINT_NS;
 }
 
 static bool full_screen(app *a) { return SDL_GetWindowFlags(a->window) & SDL_WINDOW_FULLSCREEN; }
@@ -293,8 +287,11 @@ static void write_menu(app *a)
     if (!a->speed) SDL_strlcpy(text[MENU_SPEED], "Speed: no limit", 32);
     else if (!part) SDL_snprintf(text[MENU_SPEED], 32, "Speed: %dx", whole);
     else SDL_snprintf(text[MENU_SPEED], 32, part % 10 ? "Speed: %d.%02dx" : "Speed: %d.%dx", whole, part % 10 ? part : part / 10);
-    SDL_snprintf(text[MENU_BUTTONS], 32, "Buttons: %s", a->buttons ? "on" : "off");
-    if (!MOBILE) SDL_snprintf(text[MENU_FULLSCREEN], 32, "Full screen: %s", full_screen(a) ? "on" : "off");
+    if (MOBILE) SDL_snprintf(text[MENU_BUTTONS], 32, "Buttons: %s", a->buttons ? "on" : "off");
+    else {
+        SDL_snprintf(text[MENU_FULLSCREEN], 32, "Full screen: %s", full_screen(a) ? "on" : "off");
+        SDL_strlcpy(text[MENU_CONTROLS], "Controls", 32);
+    }
     SDL_strlcpy(text[MENU_OPEN], "Open another file", 32);
     SDL_strlcpy(text[MENU_CLOSE], "Back to the game", 32);
     a->redraw = true;
@@ -334,6 +331,7 @@ static void open_menu(app *a, bool open)
     if (open && (!a->game || a->state != WD_RUNNING)) return;
     release_all(a);
     a->menu.open = open;
+    a->menu.controls = false;
     a->menu.chosen = MENU_CLOSE;
     write_menu(a);
 }
@@ -342,7 +340,6 @@ static void show_buttons(app *a, bool on)
 {
     release_all(a);
     a->buttons = on;
-    save_settings(a);
 }
 
 static void choose(app *a, int item, int by)
@@ -354,6 +351,7 @@ static void choose(app *a, int item, int by)
         SDL_SetWindowFullscreen(a->window, !full_screen(a));
         SDL_SyncWindow(a->window);
         break;
+    case MENU_CONTROLS: a->menu.controls = !a->menu.controls; break;
     case MENU_OPEN: ask_for_game(a); break;
     case MENU_CLOSE: open_menu(a, false); return;
     default: return;
@@ -363,16 +361,26 @@ static void choose(app *a, int item, int by)
 
 static void menu_key(app *a, int key)
 {
+    if (a->menu.controls) {
+        if (key == WD_KEY_OK || key == WD_KEY_CLEAR) choose(a, MENU_CONTROLS, 1);
+        return;
+    }
     switch (key) {
     case WD_KEY_UP: menu_move(&a->menu, -1); break;
     case WD_KEY_DOWN: menu_move(&a->menu, 1); break;
-    case WD_KEY_LEFT: if (a->menu.chosen < MENU_OPEN) choose(a, a->menu.chosen, -1); break;
-    case WD_KEY_RIGHT: if (a->menu.chosen < MENU_OPEN) choose(a, a->menu.chosen, 1); break;
+    case WD_KEY_LEFT: if (a->menu.chosen < MENU_CONTROLS) choose(a, a->menu.chosen, -1); break;
+    case WD_KEY_RIGHT: if (a->menu.chosen < MENU_CONTROLS) choose(a, a->menu.chosen, 1); break;
     case WD_KEY_OK: choose(a, a->menu.chosen, 1); break;
     case WD_KEY_CLEAR: open_menu(a, false); break;
     default: break;
     }
     a->redraw = true;
+}
+
+static void menu_button(app *a)
+{
+    if (a->menu.controls) menu_key(a, WD_KEY_CLEAR);
+    else open_menu(a, !a->menu.open);
 }
 
 static void press(app *a, int key, bool down)
@@ -391,7 +399,7 @@ static int key_for(SDL_Keycode k)
     case SDLK_LEFT: return WD_KEY_LEFT;
     case SDLK_RIGHT: return WD_KEY_RIGHT;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: return WD_KEY_OK;
-    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: return WD_KEY_CLEAR;
+    case SDLK_BACKSPACE: case SDLK_AC_BACK: return WD_KEY_CLEAR;
     case SDLK_T: case SDLK_KP_0: return WD_KEY_0;
     case SDLK_Q: return WD_KEY_1;
     case SDLK_E: return WD_KEY_3;
@@ -436,7 +444,6 @@ static void on_touch(app *a, const SDL_TouchFingerEvent *t)
     bool is_new = t->type == SDL_EVENT_FINGER_DOWN, mouse = t->touchID == SDL_MOUSE_TOUCHID;
     SDL_GetRenderOutputSize(a->renderer, &w, &h);
     SDL_FPoint p = {t->x * (float)w, t->y * (float)h};
-    if (is_new) a->by_gamepad = false;
     if (!a->game || a->state != WD_RUNNING) {
         if (is_new && !(a->state == WD_CRASHED && find_game(a))) ask_for_game(a);
         return;
@@ -447,10 +454,7 @@ static void on_touch(app *a, const SDL_TouchFingerEvent *t)
         return;
     }
     if (!buttons_shown(a)) {
-        // only a real touch brings the buttons up
-        if (!is_new) return;
-        if (a->corner_until && SDL_PointInRectFloat(&p, &a->corner)) open_menu(a, true);
-        else if (!mouse) show_buttons(a, true);
+        if (MOBILE && is_new && !mouse) show_buttons(a, true);
         return;
     }
     if (is_new || t->type == SDL_EVENT_FINGER_MOTION)
@@ -504,7 +508,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
             break;
         }
         if (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI)) break;
-        if (e->key.key == SDLK_F1 || e->key.key == SDLK_TAB || e->key.key == SDLK_MENU) { open_menu(a, !a->menu.open); break; }
+        if (e->key.key == SDLK_ESCAPE || e->key.key == SDLK_MENU) { menu_button(a); break; }
         if (e->key.key == SDLK_F2) { ask_for_game(a); break; }
         if (!a->game && key_for(e->key.key) == WD_KEY_OK) { ask_for_game(a); break; }
         press(a, key_for(e->key.key), true);
@@ -521,7 +525,6 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
-        if (e->motion.which != SDL_TOUCH_MOUSEID) show_corner(a);
         if (e->motion.state & SDL_BUTTON_LMASK) on_mouse(a, SDL_EVENT_FINGER_MOTION, e->motion.which, e->motion.x, e->motion.y);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -532,7 +535,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
         a->by_gamepad = true;
         if (MOBILE && a->buttons && !a->menu.open && a->game) show_buttons(a, false);
         if (button_for(e->gbutton.button) != CONTROL_MORE) press(a, button_for(e->gbutton.button), e->gbutton.down);
-        else if (e->gbutton.down) open_menu(a, !a->menu.open);
+        else if (e->gbutton.down) menu_button(a);
         break;
     case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
         on_touch(a, &e->tfinger);
@@ -614,22 +617,20 @@ static void draw(app *a)
     SDL_FRect area = {(float)safe.x, (float)safe.y, (float)safe.w, (float)safe.h}, screen = area;
     bool buttons = a->game && buttons_shown(a);
     if (buttons) controls_layout(&a->controls, area, dp, a->view, &screen);
+    if (!MOBILE) a->controls.button[CONTROL_MORE].w = 0;
     float scale = SDL_min(screen.w / WD_WIDTH, screen.h / WD_HEIGHT);
     SDL_FRect to = {0, 0, SDL_floorf(WD_WIDTH * scale), SDL_floorf(WD_HEIGHT * scale)};
     to.x = SDL_floorf(screen.x + (screen.w - to.w) / 2);
     to.y = SDL_floorf(screen.y + (screen.h - to.h) / 2);
-    float text = SDL_max(1.0f, SDL_floorf(SDL_min(2 * dp, area.w / (30 * 8))));
+    float text = SDL_max(1.0f, SDL_floorf(SDL_min(2 * dp, area.w / (KEYS_WIDE + 8))));
 
     if (!a->game) {
-        float cx = area.x + area.w / 2, y = area.y + area.h * (MOBILE ? 0.3f : 0.12f), width = area.w * 0.9f;
+        float cx = area.x + area.w / 2, y = area.y + area.h * (MOBILE ? 0.3f : 0.06f), width = area.w * 0.9f;
         draw_text(&a->canvas, NAME, cx, y, text + 1, ink);
         y = draw_paragraph(&a->canvas, START_HINT, cx, y + 32 * text, text, width, ink);
         y = draw_paragraph(&a->canvas, a->message, cx, y + 12 * text, text, width, bad);
-        bool room = area.y + area.h - y > 180 * text;
-        for (int i = 0; !MOBILE && room && key_help[i]; i++) {
-            float length = (float)SDL_strlen(key_help[i]);
-            draw_text(&a->canvas, key_help[i], cx + (length - 27) * 4 * text, y + (24 + (float)i * 12) * text, text, ink);
-        }
+        y += 12 * text;
+        if (!MOBILE && y + KEYS_HIGH * text < area.y + area.h) menu_draw_keys(&a->canvas, cx, y, text);
     } else {
         uint32_t serial;
         const uint16_t *px = wd_screen(a->game, &serial);
@@ -641,17 +642,11 @@ static void draw(app *a)
         SDL_SetTextureColorMod(a->screen, light, light, light);
         SDL_RenderTexture(r, a->screen, NULL, &to);
         if (buttons) controls_draw(&a->controls, &a->canvas, a->view, a->keys, a->held);
-        else if (a->corner_until && a->state == WD_RUNNING && !a->menu.open) {
-            float size = 22 * text;
-            a->corner = (SDL_FRect){area.x + area.w - size - 6 * text, area.y + 6 * text, size, size};
-            draw_round(&a->canvas, a->corner, 5 * text, (SDL_Color){38, 44, 50, 235});
-            draw_icon(&a->canvas, ICON_MORE, a->corner.x + size / 2, a->corner.y + size / 2, text, 0, ink);
-        }
         if (a->state == WD_CRASHED) {
             float cx = to.x + to.w / 2, y = draw_paragraph(&a->canvas, wd_error(a->game), cx, to.y + to.h * 0.4f, text, to.w * 0.9f, ink);
             draw_paragraph(&a->canvas, MOBILE ? "Tap to start again." : "Click to start again.", cx, y + 12 * text, text, to.w * 0.9f, ink);
         }
-        if (a->menu.open) menu_draw(&a->menu, &a->canvas, area, dp, MOBILE ? NULL : key_help);
+        if (a->menu.open) menu_draw(&a->menu, &a->canvas, area, dp);
     }
     SDL_RenderPresent(r);
 }
@@ -679,10 +674,6 @@ SDL_AppResult SDL_AppIterate(void *state)
     } else if (!a->game && MOBILE && now > a->next_look) {
         a->next_look = now + 2000000000;
         find_game(a);
-    }
-    if (a->corner_until && now > a->corner_until) {
-        a->corner_until = 0;
-        a->redraw = true;
     }
     // a turned phone shows the old frame until it gets another
     if (a->redraw || now - a->drawn > 100000000) {
@@ -763,7 +754,6 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv)
 
     if (file) open_dump(a, file, true, true);
     else find_game(a);
-    show_corner(a);
     a->last = SDL_GetTicksNS();
     return SDL_APP_CONTINUE;
 }

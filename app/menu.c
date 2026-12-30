@@ -1,43 +1,65 @@
 #include "menu.h"
 
-static int widest(const char *const *lines)
+static const SDL_Color ink = {226, 234, 231, 255}, soft = {165, 178, 174, 255};
+
+static const char *const keys[][3] = {
+    {"", "Keyboard", "Gamepad"},
+    {"Move", "Arrows", "D-pad, stick"},
+    {"Select", "Enter, Space", "A"},
+    {"Back, game menu", "Backspace", "B"},
+    {"Torch, turn round", "T", "X"},
+    {"Previous, next item", "Q, E", "LB, RB"},
+    {"Items, zoom on map", "I", "Y"},
+    {"Map", "M", "Back"},
+    {"Diary", "D", "LT"},
+    {"Phone", "P", "RT"},
+    {"Save with memo pad", "F5", "Right stick"},
+    {"Settings", "Esc", "Start"},
+    {"Open another file", "F2", ""},
+    {"Full screen", "F11", ""},
+};
+
+void menu_draw_keys(canvas *c, float cx, float y, float scale)
 {
-    int most = 1;
-    for (; lines && *lines; lines++) most = SDL_max(most, (int)SDL_strlen(*lines));
-    return most;
+    static const float column[] = {0, 98, 160};
+    for (size_t i = 0; i < SDL_arraysize(keys); i++, y += LINE_HIGH * scale)
+        for (int k = 0; k < 3; k++) {
+            float x = column[k] - KEYS_WIDE / 2 + text_width(c, keys[i][k]) / 2;
+            draw_text(c, keys[i][k], cx + x * scale, y, scale, i && k ? ink : soft);
+        }
+    draw_text(c, "The phone's keys: 0 to 9, * or -, # or =", cx, y + 8 * scale, scale, soft);
 }
 
-void menu_draw(menu *m, canvas *c, SDL_FRect area, float dp, const char *const *help)
+static void draw_row(menu *m, canvas *c, int i, const char *text, float cx, float y, float w, float scale)
 {
-    const SDL_Color row_colour = {38, 44, 50, 255}, chosen_colour = {48, 92, 77, 255}, ink = {226, 234, 231, 255},
-                    soft = {165, 178, 174, 255};
-    int rows = 0, lines = 0;
-    for (int i = 0; i < MENU_COUNT; i++) rows += *m->text[i] != 0;
-    while (help && help[lines]) lines++;
+    const SDL_Color row_colour = {38, 44, 50, 255}, chosen_colour = {48, 92, 77, 255};
+    m->row[i] = (SDL_FRect){SDL_floorf(cx - w / 2), SDL_floorf(y), SDL_floorf(w), 32 * scale};
+    draw_round(c, m->row[i], 6 * scale, i == m->chosen ? chosen_colour : row_colour);
+    draw_text(c, text, cx, y + (32 - TEXT_HIGH) / 2.0f * scale, scale, ink);
+}
 
-    const float rows_high = (float)rows * 4.5f, wide = (float)widest(help);
-    float small = SDL_floorf(SDL_min(2 * dp, SDL_min(area.w / ((wide + 1) * 8), area.h / ((rows_high + (float)lines * 1.5f + 2) * 8))));
-    if (small < 1) lines = 0;
-    float help_high = lines ? ((float)lines * 1.5f + 1) * 8 * small : 0;
-    float scale = SDL_floorf(SDL_min(2 * dp, SDL_min(area.w / (26 * 8), (area.h - help_high) / ((rows_high + 1) * 8))));
+void menu_draw(menu *m, canvas *c, SDL_FRect area, float dp)
+{
+    float high = m->controls ? KEYS_HIGH + 48 : 0, wide = m->controls ? KEYS_WIDE : 200;
+    for (int i = 0; !m->controls && i < MENU_COUNT; i++) high += *m->text[i] ? 36 : 0;
+    float scale = SDL_floorf(SDL_min(2 * dp, SDL_min(area.w / (wide + 8), area.h / (high + 8))));
     scale = SDL_max(1.0f, scale);
-    float letter = 8 * scale, w = SDL_min(area.w * 0.96f, 25 * letter), cx = area.x + area.w / 2;
-    float y = area.y + (area.h - rows_high * letter - help_high) / 2;
+    float w = SDL_min(area.w * 0.96f, 200 * scale), cx = area.x + area.w / 2, y = area.y + (area.h - high * scale) / 2;
 
     SDL_SetRenderDrawBlendMode(c->renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(c->renderer, 0, 0, 0, 225);
     SDL_RenderFillRect(c->renderer, NULL);
-    for (int i = 0; i < MENU_COUNT; i++) {
-        m->row[i] = (SDL_FRect){0};
-        if (!*m->text[i]) continue;
-        m->row[i] = (SDL_FRect){SDL_floorf(cx - w / 2), SDL_floorf(y), SDL_floorf(w), SDL_floorf(letter * 4)};
-        draw_round(c, m->row[i], letter * 0.8f, i == m->chosen ? chosen_colour : row_colour);
-        draw_text(c, m->text[i], cx, y + letter * 1.5f, scale, ink);
-        y += letter * 4.5f;
+    SDL_zeroa(m->row);
+    if (m->controls) {
+        menu_draw_keys(c, cx, y, scale);
+        draw_row(m, c, MENU_CONTROLS, "Back", cx, y + (KEYS_HIGH + 16) * scale, w, scale);
+        return;
     }
-    y += 8 * small;
-    for (int i = 0; i < lines; i++, y += 12 * small)
-        draw_text(c, help[i], cx + ((float)SDL_strlen(help[i]) - wide) * 4 * small, y, small, soft);
+    for (int i = 0; i < MENU_COUNT; i++) {
+        if (!*m->text[i]) continue;
+        draw_row(m, c, i, m->text[i], cx, y, w, scale);
+        y += 36 * scale;
+    }
 }
 
 int menu_at(const menu *m, float x, float y)

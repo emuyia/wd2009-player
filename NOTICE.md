@@ -11,4 +11,4 @@ ARAM's sound engine is itself built on two other projects, so `core/smaf.c` also
 
 The app uses **SDL 3**, https://libsdl.org, zlib licence. Its source is not part of this project, but all the apps except the Linux one contain it.
 
-White Day belongs to its rights holders. No part of the game is included.
+White Day belongs to its rights holders. Apart from its icon, no part of the game is included.
