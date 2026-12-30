@@ -1,0 +1,9 @@
+build*/
+dist/
+third_party/SDL/
+*.zip
+*.daf
+*.wmr
+DSPDATA
+*.ppm
+*.wav
