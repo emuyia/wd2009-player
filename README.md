@@ -1,8 +1,10 @@
 # wd2009-player
 
-Plays the 2009 Korean phone version of White Day (화이트데이, SKT 1.0.5) on Windows, macOS, Linux, Android and iOS. The game is not included.
+Plays the 2009 Korean feature phone version of White Day (화이트데이, SKT 1.0.5) on Windows, macOS, Linux, Android and iOS.
 
-It is made for this one game and will not run others.
+**The game is not included**.
+
+[Download latest release](https://github.com/emuyia/wd2009-player/releases/latest)
 
 ## Controls
 
