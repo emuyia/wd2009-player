@@ -49,6 +49,14 @@ static void tap(wd_machine *m, wd_key key, int then_ms)
     run(m, then_ms);
 }
 
+static void click(wd_machine *m, int x, int y, int then_ms)
+{
+    wd_point(m, x, y, true);
+    run(m, 100);
+    wd_point(m, x, y, false);
+    run(m, then_ms);
+}
+
 static void check_frame(wd_machine *m, const char *name, uint32_t korean, uint32_t english)
 {
     uint8_t bytes[WD_WIDTH * WD_HEIGHT * 2];
@@ -176,6 +184,11 @@ static void test_dump(const uint8_t *zip, size_t size)
     run(m, 500);
     wd_set_speed(m, 100);
     run(m, 500);
+
+    click(m, 65, 312, 4000);
+    check_view(m, WD_VIEW_MENU, "a click opens the game menu");
+    click(m, 150, 251, 3000);
+    check_view(m, WD_VIEW_ROOM, "a click closes it");
     check_health(m);
     wd_close(m);
     free(save.data);

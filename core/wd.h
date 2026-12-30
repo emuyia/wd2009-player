@@ -60,6 +60,11 @@ const uint8_t *wd_icon(const wd_machine *m, size_t *size);
 
 wd_state wd_run(wd_machine *m, uint64_t nanoseconds);
 void wd_press(wd_machine *m, wd_key key, bool down);
+// the pointer on the screen: a click uses what is there, a drag moves the view
+void wd_point(wd_machine *m, int x, int y, bool down);
+void wd_point_away(wd_machine *m);
+// the game shows its own pointer
+bool wd_has_hand(const wd_machine *m);
 void wd_set_speed(wd_machine *m, int handset_speed);
 // *keys gets a bit for each key with a use
 typedef enum {

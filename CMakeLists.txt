@@ -12,7 +12,7 @@ option(WD_TOOLS "Build the headless runner and the tests" ON)
 
 add_library(wd STATIC
   core/arm.c core/heap.c core/image.c core/inflate.c core/load_skt.c
-  core/machine.c core/program.c core/smaf.c core/zip.c)
+  core/machine.c core/point.c core/program.c core/smaf.c core/zip.c)
 target_include_directories(wd PUBLIC core)
 if(MSVC)
   target_compile_definitions(wd PRIVATE _CRT_SECURE_NO_WARNINGS)

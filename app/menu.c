@@ -27,7 +27,8 @@ void menu_draw_keys(canvas *c, float cx, float y, float scale)
             float x = column[k] - KEYS_WIDE / 2 + text_width(c, keys[i][k]) / 2;
             draw_text(c, keys[i][k], cx + x * scale, y, scale, i && k ? ink : soft);
         }
-    draw_text(c, "The phone's keys: 0 to 9, * or -, # or =", cx, y + 8 * scale, scale, soft);
+    draw_text(c, "Mouse input: click, drag, right click for back", cx, y + 8 * scale, scale, soft);
+    draw_text(c, "The phone's keys: 0 to 9, * or -, # or =", cx, y + (8 + LINE_HIGH) * scale, scale, soft);
 }
 
 static const SDL_Color row_colour = {38, 44, 50, 255}, chosen_colour = {48, 92, 77, 255};

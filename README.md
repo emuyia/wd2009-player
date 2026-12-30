@@ -22,6 +22,8 @@ Plays the 2009 Korean feature phone version of White Day (화이트데이, SKT 1
 | Save with a memo pad | F5 | Right stick click | Call |
 | Settings | Esc | Start | |
 
+Mouse or touch input can be turned on in the settings. Drag to look around, right click to go back.
+
 F2 opens another file and F11 is full screen.
 
 The settings also have a speed option.

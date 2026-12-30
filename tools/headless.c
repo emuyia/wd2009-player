@@ -9,6 +9,9 @@
 //   run MS
 //   tap KEY [MS]
 //   down KEY, up KEY
+//   point X Y           moves the pointer, or lets go after a press
+//   press X Y
+//   click X Y
 //   shot FILE           PPM
 //   save FILE, load FILE
 //   peek ADDR [COUNT]   linked addresses
@@ -200,6 +203,9 @@ int main(int argc, char **argv)
             wd_press(m, (wd_key)key, false);
         } else if ((!strcmp(cmd, "down") || !strcmp(cmd, "up")) && key >= 0) {
             wd_press(m, (wd_key)key, *cmd == 'd');
+        } else if (!strcmp(cmd, "point") || !strcmp(cmd, "press") || !strcmp(cmd, "click")) {
+            if (cmd[1] != 'o') wd_point(m, atoi(a), atoi(b), true);
+            if (cmd[1] != 'r') wd_point(m, atoi(a), atoi(b), false);
         } else if (!strcmp(cmd, "shot")) {
             bad = !shot(m, a);
         } else if (!strcmp(cmd, "save")) {

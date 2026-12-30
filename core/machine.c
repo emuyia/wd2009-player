@@ -7,6 +7,7 @@
 #include "heap.h"
 #include "image.h"
 #include "inflate.h"
+#include "point.h"
 #include "program.h"
 #include "smaf.h"
 #include "wd.h"
@@ -29,6 +30,7 @@
 #define SLOTS 64
 #define SVC_CALL 0xc0
 #define SVC_RETURN 0xc1
+#define SVC_CENTRE 0xc2
 
 // measured from footage of a Samsung SPH-W8400
 #define NS_PER_INSTRUCTION 11
@@ -85,6 +87,7 @@ struct wd_machine {
     struct { uint8_t key; bool down; } keys[MAX_KEYS];
     int key_head, key_count;
     bool held[WD_KEY_COUNT];
+    pointer pointer;
 
     file files[MAX_FILES];
     int file_count;
@@ -861,6 +864,11 @@ static void on_svc(void *user, arm_cpu *cpu, uint32_t number)
         m->busy = false;
         return;
     }
+    if (number == SVC_CENTRE) {
+        point_centre(m, &m->pointer);
+        cpu->r[15] = cpu->r[14] & ~1u;
+        return;
+    }
     uint32_t index = (cpu->r[15] - 2 - IMPORT_STUBS) / 4, package = index / SLOTS, slot = index % SLOTS;
     if (number != SVC_CALL || index >= PACKAGES * SLOTS) {
         crash(m, "The game ran a system call that does not exist (%#x).", (unsigned)number);
@@ -920,6 +928,9 @@ static timer *next_timer(wd_machine *m)
     return t;
 }
 
+// not another version of the game
+static bool is_known(const wd_machine *m) { return m->program.data_size == 38248 && m->program.bss_size == 459628; }
+
 #define RUNAWAY 4000000000ull
 
 static void run_slice(wd_machine *m)
@@ -946,7 +957,10 @@ wd_state wd_run(wd_machine *m, uint64_t nanoseconds)
         if (m->busy) {
             run_slice(m);
             if (m->cpu.icount - began > RUNAWAY) crash(m, "The game stopped responding.");
-        } else if (m->key_count) {
+            continue;
+        }
+        if (is_known(m)) point_update(m, &m->pointer);
+        if (m->key_count) {
             begin_key(m);
         } else if (m->reply.function) {
             uint32_t function = m->reply.function;
@@ -959,6 +973,7 @@ wd_state wd_run(wd_machine *m, uint64_t nanoseconds)
             uint32_t addr = t->addr;
             t->addr = 0;
             wr32(m, addr + 24, 0);
+            if (is_known(m)) point_frame(m, &m->pointer);
             begin(m, rd32(m, addr), addr, rd32(m, addr + 4), 0);
         }
     }
@@ -974,10 +989,19 @@ void wd_press(wd_machine *m, wd_key key, bool down)
     m->keys[i].down = down;
 }
 
+void wd_point(wd_machine *m, int x, int y, bool down)
+{
+    if (is_known(m)) point_move(&m->pointer, x, y, down);
+    else wd_press(m, WD_KEY_OK, down);
+}
+
+void wd_point_away(wd_machine *m) { m->pointer.on = m->pointer.down = false; }
+
+bool wd_has_hand(const wd_machine *m) { return is_known(m) && point_has_hand((wd_machine *)m); }
+
 void wd_set_speed(wd_machine *m, int handset_speed) { m->config.handset_speed = handset_speed; }
 
-// SKT 1.0.5 addresses
-#define GAME(address) rd32(m, (address) - 0x01001000u + WD_DATA_BASE)
+#define GAME(address) rd32(m, GAME_DATA(address))
 #define GAME_PART GAME(0x010780d8)
 #define GAME_PLACE GAME(0x010780c0)
 #define GAME_MODE GAME(0x0100a6fc)
@@ -1046,8 +1070,7 @@ static wd_view view_of(wd_machine *m, uint32_t *keys)
 
 wd_view wd_current_view(const wd_machine *m, uint32_t *keys)
 {
-    const wd_program *p = &m->program;
-    if (p->data_size != 38248 || p->bss_size != 459628) { // another version of the game
+    if (!is_known(m)) {
         *keys = ~0u;
         return WD_VIEW_ROOM;
     }
@@ -1078,6 +1101,7 @@ static uint8_t *fresh_ram(wd_machine *m)
     m->ram = m->cpu.ram = ram;
     memcpy(wd_memory(m, WD_TEXT_BASE, p->text_size), p->text, p->text_size);
     memcpy(wd_memory(m, WD_DATA_BASE, p->data_size), p->data, p->data_size);
+    if (is_known(m) && arm_r16(&m->cpu, CENTRE_END) == 0x4770) arm_w16(&m->cpu, CENTRE_END, 0xdf00 | SVC_CENTRE);
     build_imports(m);
     write_fb(m, SCREEN_HANDLE, SCREEN_PIXELS, WD_WIDTH, WD_HEIGHT);
     m->ram = m->cpu.ram = old;
@@ -1108,6 +1132,7 @@ wd_machine *wd_open(const uint8_t *dump, size_t len, const wd_config *config, co
         wd_close(m);
         return NULL;
     }
+    point_reset(m, &m->pointer);
     begin(m, p->entry[WD_ENTRY_START], 0, 0, 0);
     logf_(m, WD_LOG_INFO, "loaded the %s version: %u bytes of code, %u resources", p->carrier, p->text_size,
           p->resource_count);
@@ -1301,6 +1326,7 @@ bool wd_load_state(wd_machine *m, const uint8_t *data, size_t size)
         m->busy = false;
         m->screen_serial++;
         for (int i = 0; i < WD_KEY_COUNT; i++) wd_press(m, (wd_key)i, false);
+        point_reset(m, &m->pointer);
     } else {
         free_memory(next);
     }

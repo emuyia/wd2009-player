@@ -46,6 +46,11 @@ typedef struct {
     wd_view view;
     uint32_t keys;
     bool buttons, by_gamepad;
+    bool pointer_on, pointing;
+    SDL_FingerID pointer;   // while pointing
+    SDL_FRect picture;
+    SDL_FPoint mouse;
+    bool mouse_moved;
     bool background, redraw;
     int speed;
     float volume;
@@ -264,8 +269,9 @@ static void load_settings(app *a)
 {
     char *path = pref_path(a, NULL, "settings.txt");
     char *text = path ? SDL_LoadFile(path, NULL) : NULL;
-    int speed;
-    if (text && SDL_sscanf(text, "speed %d", &speed) == 1 && a->speed < 0 && speed >= 25 && speed <= 1000) a->speed = speed;
+    int speed, pointing, found = text ? SDL_sscanf(text, "speed %d pointing %d", &speed, &pointing) : 0;
+    if (found > 0 && a->speed < 0 && speed >= 25 && speed <= 1000) a->speed = speed;
+    if (found > 1) a->pointer_on = pointing;
     if (a->speed < 0) a->speed = 100;
     SDL_free(text);
     SDL_free(path);
@@ -274,7 +280,7 @@ static void load_settings(app *a)
 static void save_settings(app *a)
 {
     char text[64], *path = pref_path(a, NULL, "settings.txt");
-    int length = SDL_snprintf(text, sizeof text, "speed %d\n", a->speed);
+    int length = SDL_snprintf(text, sizeof text, "speed %d\npointing %d\n", a->speed, a->pointer_on);
     if (path) write_file(path, text, (size_t)length);
     SDL_free(path);
 }
@@ -295,6 +301,7 @@ static void write_menu(app *a)
     if (!a->speed) SDL_strlcpy(text[MENU_SPEED], "Speed: no limit", 32);
     else if (!part) SDL_snprintf(text[MENU_SPEED], 32, "Speed: %dx", whole);
     else SDL_snprintf(text[MENU_SPEED], 32, part % 10 ? "Speed: %d.%02dx" : "Speed: %d.%dx", whole, part % 10 ? part : part / 10);
+    SDL_snprintf(text[MENU_POINTING], 32, MOBILE ? "Touch input: %s" : "Mouse input: %s", a->pointer_on ? "on" : "off");
     if (MOBILE) SDL_snprintf(text[MENU_BUTTONS], 32, "Buttons: %s", a->buttons ? "on" : "off");
     else {
         SDL_snprintf(text[MENU_FULLSCREEN], 32, "Full screen: %s", full_screen(a) ? "on" : "off");
@@ -329,6 +336,8 @@ static void hold(app *a, int key, bool down)
 static void release_all(app *a)
 {
     controls_release(&a->controls);
+    a->pointing = false;
+    if (a->game) wd_point_away(a->game);
     for (int k = 0; k < WD_KEY_COUNT; k++) {
         if (a->held[k] && a->game) wd_press(a->game, (wd_key)k, false);
         a->held[k] = 0;
@@ -419,6 +428,10 @@ static void choose(app *a, int item, int by)
         menu_open_slots(&a->menu, item == MENU_SAVE ? PAGE_SAVE : PAGE_LOAD);
         break;
     case MENU_SPEED: next_speed(a, by); break;
+    case MENU_POINTING:
+        a->pointer_on = !a->pointer_on;
+        save_settings(a);
+        break;
     case MENU_BUTTONS: show_buttons(a, !a->buttons); break;
     case MENU_FULLSCREEN: toggle_full_screen(a); break;
     case MENU_CONTROLS: a->menu.page = a->menu.page == PAGE_MAIN ? PAGE_CONTROLS : PAGE_MAIN; break;
@@ -507,6 +520,27 @@ static bool buttons_shown(const app *a)
     return a->buttons || (a->by_gamepad && a->view == WD_VIEW_NUMBERS);
 }
 
+static void point(app *a, SDL_FPoint p, bool down)
+{
+    SDL_FRect at = a->picture;
+    wd_point(a->game, (int)SDL_floorf((p.x - at.x) * WD_WIDTH / at.w), (int)SDL_floorf((p.y - at.y) * WD_HEIGHT / at.h), down);
+}
+
+// false if it isn't on the game's picture
+static bool on_picture(app *a, const SDL_TouchFingerEvent *t, SDL_FPoint p)
+{
+    bool is_new = t->type == SDL_EVENT_FINGER_DOWN, up = t->type == SDL_EVENT_FINGER_UP;
+    if (is_new && a->pointer_on && !a->pointing && SDL_PointInRectFloat(&p, &a->picture)) {
+        a->pointing = true;
+        a->pointer = t->fingerID;
+    } else if (is_new || !a->pointing || a->pointer != t->fingerID) return false;
+    if (t->type != SDL_EVENT_FINGER_CANCELED) point(a, p, !up);
+    if (is_new || t->type == SDL_EVENT_FINGER_MOTION) return true;
+    a->pointing = false;
+    if (!up || t->touchID != SDL_MOUSE_TOUCHID) wd_point_away(a->game);
+    return true;
+}
+
 static void on_touch(app *a, const SDL_TouchFingerEvent *t)
 {
     int w, h, up = -1, down = -1;
@@ -522,6 +556,7 @@ static void on_touch(app *a, const SDL_TouchFingerEvent *t)
         if (item >= 0) choose(a, a->menu.chosen = item, 1);
         return;
     }
+    if (on_picture(a, t, p)) return;
     if (!buttons_shown(a)) {
         if (MOBILE && is_new && !mouse) show_buttons(a, true);
         return;
@@ -535,14 +570,38 @@ static void on_touch(app *a, const SDL_TouchFingerEvent *t)
     else hold(a, down, true);
 }
 
-// SDL_HINT_MOUSE_TOUCH_EVENTS loses the finger on X11
+// SDL_HINT_MOUSE_TOUCH_EVENTS loses the finger on X11. type is 0 with no button down
 static void on_mouse(app *a, Uint32 type, SDL_MouseID which, float x, float y)
 {
     int w, h;
     if (which == SDL_TOUCH_MOUSEID || !SDL_GetWindowSize(a->window, &w, &h) || w <= 0 || h <= 0) return;
     SDL_TouchFingerEvent t = {.touchID = SDL_MOUSE_TOUCHID, .fingerID = 1, .x = x / (float)w, .y = y / (float)h};
-    t.type = type;
-    on_touch(a, &t);
+    SDL_GetRenderOutputSize(a->renderer, &w, &h);
+    a->mouse = (SDL_FPoint){t.x * (float)w, t.y * (float)h};
+    if (type) {
+        t.type = type;
+        on_touch(a, &t);
+    } else {
+        a->mouse_moved = true;
+    }
+}
+
+// waits while the settings are open
+static void follow_mouse(app *a)
+{
+    if (!a->mouse_moved || a->pointing || !a->pointer_on || a->menu.open || a->picture.w <= 0) return;
+    a->mouse_moved = false;
+    point(a, a->mouse, false);
+}
+
+// one pointer is enough
+static void update_cursor(app *a)
+{
+    bool show = MOBILE || !a->pointer_on || !a->game || a->state != WD_RUNNING || a->menu.open || !wd_has_hand(a->game) ||
+                !SDL_PointInRectFloat(&a->mouse, &a->picture);
+    if (show == SDL_CursorVisible()) return;
+    if (show) SDL_ShowCursor();
+    else SDL_HideCursor();
 }
 
 static bool make_textures(app *a)
@@ -595,11 +654,16 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *e)
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
-        if (e->motion.state & SDL_BUTTON_LMASK) on_mouse(a, SDL_EVENT_FINGER_MOTION, e->motion.which, e->motion.x, e->motion.y);
+        on_mouse(a, e->motion.state & SDL_BUTTON_LMASK ? SDL_EVENT_FINGER_MOTION : 0, e->motion.which, e->motion.x, e->motion.y);
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        a->mouse_moved = false;
+        if (a->game && !a->pointing) wd_point_away(a->game);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
         if (e->button.button == SDL_BUTTON_LEFT)
             on_mouse(a, e->button.down ? SDL_EVENT_FINGER_DOWN : SDL_EVENT_FINGER_UP, e->button.which, e->button.x, e->button.y);
+        else if (e->button.button == SDL_BUTTON_RIGHT && a->pointer_on) press(a, WD_KEY_CLEAR, e->button.down);
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
         a->by_gamepad = true;
@@ -693,6 +757,7 @@ static void draw(app *a)
     SDL_FRect to = {0, 0, SDL_floorf(WD_WIDTH * scale), SDL_floorf(WD_HEIGHT * scale)};
     to.x = SDL_floorf(screen.x + (screen.w - to.w) / 2);
     to.y = SDL_floorf(screen.y + (screen.h - to.h) / 2);
+    a->picture = to;
     float text = SDL_max(1.0f, SDL_floorf(SDL_min(2 * dp, area.w / (KEYS_WIDE + 8))));
 
     if (!a->game) {
@@ -736,6 +801,7 @@ SDL_AppResult SDL_AppIterate(void *state)
     a->last = now;
     if (a->game && a->state == WD_RUNNING) {
         poll_axes(a);
+        follow_mouse(a);
         // don't rush after a stall
         if (!a->menu.open) a->state = wd_run(a->game, SDL_min(passed, 100000000));
         uint32_t serial, keys;
@@ -752,6 +818,7 @@ SDL_AppResult SDL_AppIterate(void *state)
         a->next_look = now + 2000000000;
         find_game(a);
     }
+    update_cursor(a);
     // a turned phone shows the old frame until it gets another
     if (a->redraw || now - a->drawn > 100000000) {
         a->redraw = false;

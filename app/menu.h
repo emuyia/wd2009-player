@@ -4,7 +4,8 @@
 #include "draw.h"
 
 typedef enum {
-    MENU_SAVE, MENU_LOAD, MENU_SPEED, MENU_BUTTONS, MENU_FULLSCREEN, MENU_CONTROLS, MENU_OPEN, MENU_CLOSE, MENU_COUNT
+    MENU_SAVE, MENU_LOAD, MENU_SPEED, MENU_POINTING, MENU_BUTTONS, MENU_FULLSCREEN, MENU_CONTROLS, MENU_OPEN,
+    MENU_CLOSE, MENU_COUNT
 } menu_item;
 
 typedef enum { PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_CONTROLS } menu_page;
@@ -28,7 +29,7 @@ typedef struct {
 } menu;
 
 #define KEYS_WIDE 212
-#define KEYS_HIGH 203
+#define KEYS_HIGH 216
 
 void menu_draw(menu *m, canvas *c, SDL_FRect area, float dp);
 void menu_draw_keys(canvas *c, float cx, float y, float scale);
